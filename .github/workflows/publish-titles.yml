@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       app_ref:
-        description: 'sbtlTV ref to build with (default: repo variable APP_REF, else main)'
+        description: 'sbtlTV ref to build with (default: repo variable APP_REF, a pinned commit; else main)'
         required: false
         default: ''
 
@@ -74,6 +74,12 @@ jobs:
         if: env.SKIP != '1'
         working-directory: app
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @sbtltv/data...
+
+      # The pinned app commit must pass its own data tests before anything it builds is published.
+      - name: Data package tests
+        if: env.SKIP != '1'
+        working-directory: app
+        run: pnpm --filter @sbtltv/data test
 
       - name: Bundle build-titles
         if: env.SKIP != '1'

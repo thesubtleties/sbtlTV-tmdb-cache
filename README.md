@@ -36,7 +36,8 @@ https://raw.githubusercontent.com/thesubtleties/sbtlTV-tmdb-cache/main/data/tmdb
 ## Prebuilt titles file (sbtlTV on TV)
 
 After each successful enrich run, `publish-titles.yml` builds `tmdb-titles.sqlite` with sbtlTV's own loader
-(`packages/data/scripts/build-titles.ts`, checked out at the `APP_REF` repo variable, default `main`) and publishes it
+(`packages/data/scripts/build-titles.ts`, checked out at the `APP_REF` repo variable: a pinned, reviewed sbtlTV commit,
+moved on purpose; default `main`). The data package's tests run at that commit before anything is published and publishes it
 as a release `titles-YYYY-MM-DD-HHMM` (UTC) marked latest; the newest 7 are kept:
 
 - `tmdb-titles-v<N>.sqlite.gz`: `<N>` is sbtlTV's `TITLE_NORM_VERSION`
@@ -58,3 +59,7 @@ build from the same sbtlTV commit and the same export files as the latest releas
 ## License
 
 Data sourced from [TMDB](https://www.themoviedb.org/). This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+To withdraw a bad titles release: `gh release delete <tag> --cleanup-tag`. `latest` falls back to the previous one, and
+TVs that installed the bad file replace it with the next good build (the app also verifies size, sha256, version and
+row counts before installing anything).
