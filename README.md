@@ -33,11 +33,26 @@ The cache file is available at:
 https://raw.githubusercontent.com/thesubtleties/sbtlTV-tmdb-cache/main/data/tmdb-cache.json
 ```
 
+## Prebuilt titles file (sbtlTV on TV)
+
+After each successful enrich run, `publish-titles.yml` builds `tmdb-titles.sqlite` with sbtlTV's own loader at the
+pinned sbtlTV commits in the `APP_REF` repo variable and publishes it as a release `titles-YYYY-MM-DD-HHMM` (UTC),
+marked latest; the newest 7 are kept. Assets per normalisation version `<N>`: `tmdb-titles-v<N>.sqlite.gz` and
+`tmdb-titles-v<N>.json` (manifest).
+
+```
+https://github.com/thesubtleties/sbtlTV-tmdb-cache/releases/latest/download/tmdb-titles-v<N>.json
+```
+
+How it works, the safety gates, `APP_REF` (one pin normally, two during a version bump) and withdrawing a bad
+release: [docs/prebuilt-titles.md](docs/prebuilt-titles.md).
+
 ## Setup (for maintainers)
 
 1. Add `TMDB_ACCESS_TOKEN` as a repository secret (this is the "API Read Access Token" from TMDB, not the API key)
 2. The GitHub Action will run daily at 6 AM UTC
 3. You can also trigger it manually from the Actions tab
+4. Prebuilt titles: set the `APP_REF` repo variable (pinned sbtlTV commits) before the first run; see [docs/prebuilt-titles.md](docs/prebuilt-titles.md)
 
 ## License
 
