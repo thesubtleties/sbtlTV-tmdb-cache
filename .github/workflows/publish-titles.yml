@@ -4,115 +4,171 @@ on:
   workflow_run:
     workflows: ['Enrich TMDB Exports']
     types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       app_ref:
-        description: 'sbtlTV ref to build with (default: repo variable APP_REF, a pinned commit; else main)'
+        description: 'Pinned sbtlTV commit to build with (40 hex characters; default: the APP_REF repo variable)'
         required: false
         default: ''
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: publish-titles
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash  # bash -eo pipefail: a failing command anywhere in a pipeline fails the step
+
 jobs:
-  publish:
+  # Builds with a read-only token: the app's install, tests and build never see a token that can write to this repo.
+  build:
     # Enrich reports success even after a timeout (continue-on-error, clean exit), so this gate only skips cancelled or
-    # broken runs. What protects the TVs is below: an unchanged build is not republished, and the row floor.
+    # broken runs. What protects the TVs: a pinned, tested app commit; an unchanged build is not republished; the
+    # row floor (publish job); and the app's own checks before it installs anything.
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      skip: ${{ steps.key.outputs.skip }}
+      key: ${{ steps.key.outputs.key }}
+      tag: ${{ steps.build.outputs.tag }}
     env:
       GH_TOKEN: ${{ github.token }}
-      APP_REF: ${{ inputs.app_ref || vars.APP_REF || 'main' }}
+      APP_REF: ${{ inputs.app_ref || vars.APP_REF }}
     steps:
       - name: Checkout exports (latest main, only what the build needs)
         uses: actions/checkout@v4
         with:
           ref: main
           path: cache
+          persist-credentials: false
           sparse-checkout: |
             data/tmdb-movies-enriched.ndjson.gz
             data/tmdb-tvs-enriched.ndjson.gz
-            scripts/check-titles-floor.js
             scripts/titles-gate.sh
           sparse-checkout-cone-mode: false
 
-      - name: Checkout sbtlTV
+      # Never a branch or tag: a revert or force-push there would change what gets published without anyone choosing it.
+      - name: Require a pinned sbtlTV commit
+        run: bash cache/scripts/titles-gate.sh app-ref "$APP_REF"
+
+      - name: Checkout sbtlTV at the pinned commit
         uses: actions/checkout@v4
         with:
           repository: thesubtleties/sbtlTV
           ref: ${{ env.APP_REF }}
           path: app
+          persist-credentials: false
 
-      # Same app commit and same export files as the latest release: nothing to publish (a failed or partial enrich
+      # Same app commit and same export files as the newest release: nothing to publish (a failed or partial enrich
       # leaves the .gz exports as they were). A manual run always publishes.
       - name: Skip an unchanged build
+        id: key
         run: |
           KEY="build-key: $(git -C app rev-parse HEAD) $(git -C cache rev-parse HEAD:data/tmdb-movies-enriched.ndjson.gz) $(git -C cache rev-parse HEAD:data/tmdb-tvs-enriched.ndjson.gz)"
-          echo "KEY=$KEY" >> "$GITHUB_ENV"
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
           SAME=$(bash cache/scripts/titles-gate.sh same-build "$KEY")
           if [ "$SAME" = same ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
-            echo "Latest release was built from the same app and exports; not republishing."
-            echo "SKIP=1" >> "$GITHUB_ENV"
+            echo "Newest release was built from the same app commit and exports; not republishing."
+            echo "skip=1" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: pnpm/action-setup@v4
-        if: env.SKIP != '1'
+        if: steps.key.outputs.skip != '1'
         with:
           package_json_file: app/package.json
 
       - uses: actions/setup-node@v4
-        if: env.SKIP != '1'
+        if: steps.key.outputs.skip != '1'
         with:
           node-version: 24
 
       - name: Install the data package only
-        if: env.SKIP != '1'
+        if: steps.key.outputs.skip != '1'
         working-directory: app
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @sbtltv/data...
 
-      # The pinned app commit must pass its own data tests before anything it builds is published.
-      - name: Data package tests
-        if: env.SKIP != '1'
+      # The pinned commit must pass its own tests (core holds the normalisation-version pin) before anything it builds
+      # is published.
+      - name: Core and data tests
+        if: steps.key.outputs.skip != '1'
         working-directory: app
-        run: pnpm --filter @sbtltv/data test
+        run: |
+          pnpm --filter @sbtltv/core test
+          pnpm --filter @sbtltv/data test
 
       - name: Bundle build-titles
-        if: env.SKIP != '1'
+        if: steps.key.outputs.skip != '1'
         working-directory: app
         run: pnpm --filter @sbtltv/data build:titles
 
       - name: Build
-        if: env.SKIP != '1'
+        id: build
+        if: steps.key.outputs.skip != '1'
         run: |
           TAG="titles-$(date -u +%Y-%m-%d-%H%M)"
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           node app/packages/data/dist/build-titles.mjs \
             --movies cache/data/tmdb-movies-enriched.ndjson.gz \
             --series cache/data/tmdb-tvs-enriched.ndjson.gz \
             --out out --tag "$TAG"
           ls -l out
 
-      - name: Row floor against the previous release
-        if: env.SKIP != '1'
+      - uses: actions/upload-artifact@v4
+        if: steps.key.outputs.skip != '1'
+        with:
+          name: titles
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
+
+  # The only job that can write: checks the built files against the newest release, publishes, prunes.
+  publish:
+    needs: build
+    if: needs.build.outputs.skip != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.build.outputs.tag }}
+      KEY: ${{ needs.build.outputs.key }}
+      APP_REF: ${{ inputs.app_ref || vars.APP_REF }}
+    steps:
+      - name: Checkout the gate scripts
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: cache
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/check-titles-floor.js
+            scripts/titles-gate.sh
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: titles
+          path: out
+
+      - name: Row floor against the newest release
         run: |
           MANIFEST=$(ls out/*.json)
           bash cache/scripts/titles-gate.sh prev-manifest "$(basename "$MANIFEST")" prev.json
           node cache/scripts/check-titles-floor.js "$MANIFEST" prev.json
 
       - name: Publish
-        if: env.SKIP != '1'
         run: |
-          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --latest \
-            --title "Titles $TAG" \
-            --notes "$(printf 'Prebuilt tmdb-titles.sqlite for sbtlTV. Built with sbtlTV %s (%s) from exports %s.\n\n%s' "$(git -C app rev-parse --short HEAD)" "$APP_REF" "$(git -C cache rev-parse --short HEAD)" "$KEY")"
+          NOTES=$(printf 'Prebuilt tmdb-titles.sqlite for sbtlTV. Built with sbtlTV %s from exports %s.\n\n%s' "${APP_REF:0:12}" "$(git -C cache rev-parse --short HEAD)" "$KEY")
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --latest --title "Titles $TAG" --notes "$NOTES"
 
       - name: Keep the newest 7 title releases
-        if: env.SKIP != '1'
         run: |
           gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
             --jq '[.[] | select(.tagName | startswith("titles-"))] | sort_by(.createdAt) | reverse | .[7:] | .[].tagName' |

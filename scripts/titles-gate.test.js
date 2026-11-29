@@ -8,10 +8,11 @@ const os = require('node:os');
 const path = require('node:path');
 
 const GATE = path.join(__dirname, 'titles-gate.sh');
+// `release list` prints FAKE_NEWEST (what the gate's --jq yields: the newest titles-* tag, or nothing).
 const FAKE_GH = `#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
 case "$1 $2" in
-  "release list") [ -n "\${FAIL_LIST:-}" ] && { echo "HTTP 502" >&2; exit 1; }; echo "\${FAKE_COUNT:-0}" ;;
+  "release list") [ -n "\${FAIL_LIST:-}" ] && { echo "HTTP 502" >&2; exit 1; }; echo "\${FAKE_NEWEST:-}" ;;
   "release view")
     [ -n "\${FAIL_VIEW:-}" ] && { echo "HTTP 502" >&2; exit 1; }
     case "$*" in *assets*) printf '%s\\n' \${FAKE_ASSETS:-} ;; *body*) printf '%s\\n' "\${FAKE_BODY:-}" ;; esac ;;
@@ -24,67 +25,93 @@ esac
 
 function run(args, env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'));
-  fs.writeFileSync(path.join(dir, 'gh'), FAKE_GH, { mode: 0o755 });
-  const log = path.join(dir, 'gh.log');
-  const r = spawnSync('bash', [GATE, ...args.map((a) => a.replace('$DIR', dir))], {
-    encoding: 'utf8',
-    env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', FAKE_LOG: log, ...env },
-  });
-  return { ...r, dir, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [] };
+  try {
+    fs.writeFileSync(path.join(dir, 'gh'), FAKE_GH, { mode: 0o755 });
+    const log = path.join(dir, 'gh.log');
+    const out = path.join(dir, 'prev.json');
+    const r = spawnSync('bash', [GATE, ...args.map((a) => a.replace('$OUT', out))], {
+      encoding: 'utf8',
+      env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', FAKE_LOG: log, ...env },
+    });
+    return {
+      ...r,
+      wrote: fs.existsSync(out) ? JSON.parse(fs.readFileSync(out, 'utf8')) : null,
+      calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [],
+    };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
+const PREV = ['prev-manifest', 'tmdb-titles-v1.json', '$OUT'];
+const NEWEST = 'titles-2026-11-28-1600';
+const BOTH = 'tmdb-titles-v1.json tmdb-titles-v1.sqlite.gz';
 
 test('prev-manifest: a failing release list fails the gate', () => {
-  const r = run(['prev-manifest', 'tmdb-titles-v1.json', '$DIR/prev.json'], { FAIL_LIST: '1' });
-  assert.notStrictEqual(r.status, 0);
-  assert.ok(!fs.existsSync(path.join(r.dir, 'prev.json')));
+  const r = run(PREV, { FAIL_LIST: '1' });
+  assert.strictEqual(r.status, 1);
+  assert.strictEqual(r.wrote, null);
 });
 test('prev-manifest: a failing release view fails the gate', () => {
-  const r = run(['prev-manifest', 'tmdb-titles-v1.json', '$DIR/prev.json'], { FAKE_COUNT: '2', FAIL_VIEW: '1' });
-  assert.notStrictEqual(r.status, 0);
+  assert.strictEqual(run(PREV, { FAKE_NEWEST: NEWEST, FAIL_VIEW: '1' }).status, 1);
 });
 test('prev-manifest: a failing download fails the gate', () => {
-  const r = run(['prev-manifest', 'tmdb-titles-v1.json', '$DIR/prev.json'], { FAKE_COUNT: '2', FAKE_ASSETS: 'tmdb-titles-v1.json tmdb-titles-v1.sqlite.gz', FAIL_DOWNLOAD: '1' });
-  assert.notStrictEqual(r.status, 0);
+  assert.strictEqual(run(PREV, { FAKE_NEWEST: NEWEST, FAKE_ASSETS: BOTH, FAIL_DOWNLOAD: '1' }).status, 1);
 });
 test('prev-manifest: no earlier titles release passes with no file', () => {
-  const r = run(['prev-manifest', 'tmdb-titles-v1.json', '$DIR/prev.json'], { FAKE_COUNT: '0' });
+  const r = run(PREV, { FAKE_NEWEST: '' });
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.ok(!fs.existsSync(path.join(r.dir, 'prev.json')));
+  assert.strictEqual(r.wrote, null);
 });
-test('prev-manifest: the latest release with this manifest is downloaded', () => {
-  const r = run(['prev-manifest', 'tmdb-titles-v1.json', '$DIR/prev.json'], { FAKE_COUNT: '2', FAKE_ASSETS: 'tmdb-titles-v1.json tmdb-titles-v1.sqlite.gz' });
+test('prev-manifest: the newest titles release is read by its tag (never GitHub\'s "latest" mark)', () => {
+  const r = run(PREV, { FAKE_NEWEST: NEWEST, FAKE_ASSETS: BOTH });
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(r.dir, 'prev.json'), 'utf8')), { prev: true });
+  assert.deepStrictEqual(r.wrote, { prev: true });
+  assert.ok(r.calls.some((c) => c.startsWith(`release view ${NEWEST} `)), r.calls.join('\n'));
+  assert.ok(r.calls.some((c) => c.startsWith(`release download ${NEWEST} `)), r.calls.join('\n'));
 });
-test('prev-manifest: a latest release of another version passes with no file', () => {
-  const r = run(['prev-manifest', 'tmdb-titles-v2.json', '$DIR/prev.json'], { FAKE_COUNT: '2', FAKE_ASSETS: 'tmdb-titles-v1.json tmdb-titles-v1.sqlite.gz' });
+test('prev-manifest: a newest release of another version passes with no file', () => {
+  const r = run(['prev-manifest', 'tmdb-titles-v2.json', '$OUT'], { FAKE_NEWEST: NEWEST, FAKE_ASSETS: BOTH });
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.ok(!fs.existsSync(path.join(r.dir, 'prev.json')));
+  assert.strictEqual(r.wrote, null);
+});
+test('prev-manifest: an asset name that only contains the manifest name is not taken for it', () => {
+  const r = run(PREV, { FAKE_NEWEST: NEWEST, FAKE_ASSETS: 'old-tmdb-titles-v1.json' });
+  assert.strictEqual(r.wrote, null);
 });
 
 const KEY = 'build-key: app1 movies1 series1';
-test('same-build: the latest release built from the same key says same', () => {
-  const r = run(['same-build', KEY], { FAKE_COUNT: '1', FAKE_BODY: `Prebuilt titles.\n${KEY}` });
+test('same-build: the newest release built from the same key says same', () => {
+  const r = run(['same-build', KEY], { FAKE_NEWEST: NEWEST, FAKE_BODY: `Prebuilt titles.\n${KEY}` });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.stdout.trim(), 'same');
+  assert.ok(r.calls.some((c) => c.startsWith(`release view ${NEWEST} `)));
 });
 test('same-build: another key says new', () => {
-  const r = run(['same-build', KEY], { FAKE_COUNT: '1', FAKE_BODY: 'build-key: app1 movies2 series1' });
-  assert.strictEqual(r.stdout.trim(), 'new');
+  assert.strictEqual(run(['same-build', KEY], { FAKE_NEWEST: NEWEST, FAKE_BODY: 'build-key: app1 movies2 series1' }).stdout.trim(), 'new');
 });
 test('same-build: a key that is only a prefix of a line says new', () => {
-  const r = run(['same-build', 'build-key: app1 movies1'], { FAKE_COUNT: '1', FAKE_BODY: KEY });
-  assert.strictEqual(r.stdout.trim(), 'new');
+  assert.strictEqual(run(['same-build', 'build-key: app1 movies1'], { FAKE_NEWEST: NEWEST, FAKE_BODY: KEY }).stdout.trim(), 'new');
 });
 test('same-build: no earlier titles release says new', () => {
-  const r = run(['same-build', KEY], { FAKE_COUNT: '0' });
+  const r = run(['same-build', KEY], { FAKE_NEWEST: '' });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.stdout.trim(), 'new');
 });
 test('same-build: a gh failure fails the gate', () => {
-  assert.notStrictEqual(run(['same-build', KEY], { FAIL_LIST: '1' }).status, 0);
-  assert.notStrictEqual(run(['same-build', KEY], { FAKE_COUNT: '1', FAIL_VIEW: '1' }).status, 0);
+  assert.strictEqual(run(['same-build', KEY], { FAIL_LIST: '1' }).status, 1);
+  assert.strictEqual(run(['same-build', KEY], { FAKE_NEWEST: NEWEST, FAIL_VIEW: '1' }).status, 1);
 });
+
+test('app-ref: a full commit id passes', () => {
+  const r = run(['app-ref', 'a'.repeat(40)]);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(r.calls, []);
+});
+for (const [why, ref] of [['empty', ''], ['a branch', 'main'], ['dev', 'dev'], ['a short id', 'abc1234'], ['uppercase hex', 'A'.repeat(40)], ['41 characters', 'a'.repeat(41)], ['a tag', 'v0.18.0'], ['an id with a newline', `${'a'.repeat(40)}\nbuild-key: x`]]) {
+  test(`app-ref: ${why} is refused`, () => {
+    const r = run(['app-ref', ref]);
+    assert.strictEqual(r.status, 1);
+    assert.match(r.stderr, /pinned sbtlTV commit/);
+  });
+}
 test('an unknown command fails', () => {
-  assert.notStrictEqual(run(['nope']).status, 0);
+  assert.strictEqual(run(['nope']).status, 2);
 });

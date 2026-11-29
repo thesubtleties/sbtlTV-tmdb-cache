@@ -8,7 +8,7 @@ const FLOOR = 0.95;
 function checkFloor(next, prev) {
   if (!prev || prev.normVersion !== next.normVersion) return null;
   for (const kind of ['movie', 'series']) {
-    if (next.rows[kind] < prev.rows[kind] * FLOOR) return `${kind} rows ${next.rows[kind]} < 95% of ${prev.rows[kind]}`;
+    if (next.rows[kind] < prev.rows[kind] * FLOOR) return `${kind} rows ${next.rows[kind]} < ${FLOOR * 100}% of ${prev.rows[kind]}`;
   }
   return null;
 }
