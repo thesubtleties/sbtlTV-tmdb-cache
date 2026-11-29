@@ -154,6 +154,69 @@ test('distinct-versions: two builds of the same version are refused', () => {
 test('distinct-versions: no manifests is refused', () => {
   assert.strictEqual(run(['distinct-versions']).status, 1);
 });
+test('newest-release lookups leave drafts out (an upload that failed part-way is not "newest")', () => {
+  const r = run(['same-build', 'build-key: a m s'], { FAKE_NEWEST: '' });
+  assert.ok(r.calls.some((c) => c.startsWith('release list ') && c.includes('--exclude-drafts')), r.calls.join('\n'));
+});
+
+// built-set: what publish downloaded must be exactly one folder per planned commit, each from this run's tag.
+function builtTree(entries) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'built-'));
+  for (const [folder, tag, n = 1] of entries) {
+    fs.mkdirSync(path.join(dir, folder));
+    for (let i = 0; i < n; i++) fs.writeFileSync(path.join(dir, folder, `tmdb-titles-v${i + 1}.json`), JSON.stringify({ tag }));
+  }
+  return dir;
+}
+const T = 'titles-2026-11-29-1600';
+for (const [why, entries, refs, ok] of [
+  ['one folder per pin, all from this tag', [[`titles-${C1}`, T], [`titles-${C2}`, T]], [C1, C2], true],
+  ['a single pin', [[`titles-${C1}`, T]], [C1], true],
+  ['a pin with no files (an expired or missing artifact)', [[`titles-${C1}`, T]], [C1, C2], false],
+  ['an extra folder (a dropped pin from an earlier attempt)', [[`titles-${C1}`, T], [`titles-${C2}`, T]], [C1], false],
+  ['a manifest from another tag (an earlier run)', [[`titles-${C1}`, T], [`titles-${C2}`, 'titles-2026-11-25-1600']], [C1, C2], false],
+  ['two manifests in one folder', [[`titles-${C1}`, T, 2]], [C1], false],
+]) {
+  test(`built-set: ${why} ${ok ? 'passes' : 'is refused'}`, () => {
+    const dir = builtTree(entries);
+    try {
+      const r = run(['built-set', JSON.stringify(refs), T, dir]);
+      assert.strictEqual(r.status, ok ? 0 : 1, r.stderr);
+    } finally { fs.rmSync(dir, { recursive: true }); }
+  });
+}
+
+// kept-versions: a version the newest release had is never dropped unless the run names it.
+function built(versions) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kv-'));
+  return { dir, files: versions.map((v) => { const f = path.join(dir, `tmdb-titles-v${v}.json`); fs.writeFileSync(f, JSON.stringify({ normVersion: v })); return f; }) };
+}
+for (const [why, had, now, drop, ok] of [
+  ['the same versions', 'tmdb-titles-v1.json tmdb-titles-v1.sqlite.gz', [1], '', true],
+  ['a version added (a bump in testing)', 'tmdb-titles-v1.json tmdb-titles-v1.sqlite.gz', [1, 2], '', true],
+  ['a version dropped without saying so', 'tmdb-titles-v1.json tmdb-titles-v2.json', [2], '', false],
+  ['a version dropped and named', 'tmdb-titles-v1.json tmdb-titles-v2.json', [2], '1', true],
+  ['the wrong version named', 'tmdb-titles-v1.json tmdb-titles-v2.json', [2], '3', false],
+  ['no earlier release', '', [1], '', true],
+]) {
+  test(`kept-versions: ${why} ${ok ? 'passes' : 'is refused'}`, () => {
+    const { dir, files } = built(now);
+    try {
+      const r = run(['kept-versions', drop, ...files], had ? { FAKE_NEWEST: NEWEST, FAKE_ASSETS: had } : { FAKE_NEWEST: '' });
+      assert.strictEqual(r.status, ok ? 0 : 1, r.stderr);
+      if (!ok && why.includes('without')) assert.match(r.stderr, /would drop normalisation version 1/);
+    } finally { fs.rmSync(dir, { recursive: true }); }
+  });
+}
+test('kept-versions: a drop list that is not version numbers is refused', () => {
+  const { dir, files } = built([1]);
+  try { assert.strictEqual(run(['kept-versions', '1; rm -rf /', ...files], { FAKE_NEWEST: '' }).status, 1); } finally { fs.rmSync(dir, { recursive: true }); }
+});
+test('kept-versions: a gh failure fails the gate', () => {
+  const { dir, files } = built([1]);
+  try { assert.strictEqual(run(['kept-versions', '', ...files], { FAIL_LIST: '1' }).status, 1); } finally { fs.rmSync(dir, { recursive: true }); }
+});
+
 test('an unknown command fails', () => {
   assert.strictEqual(run(['nope']).status, 2);
 });
