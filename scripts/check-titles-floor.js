@@ -1,5 +1,5 @@
-// Refuses to publish a prebuilt titles file with far fewer rows than the last release: the Enrich job commits partial
-// checkpoints on a timeout, and a TV would otherwise install the smaller table for a day.
+// Refuses to publish a prebuilt titles file with far fewer rows than the newest release of its version (an export that
+// shrank: a truncated TMDB download, a broken enrich), which every TV would otherwise install.
 // usage: node scripts/check-titles-floor.js <new manifest.json> [<previous manifest.json>]
 const fs = require('fs');
 

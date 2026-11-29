@@ -52,6 +52,7 @@ release: [docs/prebuilt-titles.md](docs/prebuilt-titles.md).
 1. Add `TMDB_ACCESS_TOKEN` as a repository secret (this is the "API Read Access Token" from TMDB, not the API key)
 2. The GitHub Action will run daily at 6 AM UTC
 3. You can also trigger it manually from the Actions tab
+4. Prebuilt titles: set the `APP_REF` repo variable (pinned sbtlTV commits) before the first run; see [docs/prebuilt-titles.md](docs/prebuilt-titles.md)
 
 ## License
 
