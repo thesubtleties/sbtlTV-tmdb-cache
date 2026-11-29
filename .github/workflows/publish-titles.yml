@@ -1,0 +1,91 @@
+name: Publish prebuilt titles
+
+on:
+  workflow_run:
+    workflows: ['Enrich TMDB Exports']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: 'sbtlTV ref to build with (default: repo variable APP_REF, else main)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-titles
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # A failed or timed-out enrich still commits checkpoints; only a successful one publishes.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APP_REF: ${{ inputs.app_ref || vars.APP_REF || 'main' }}
+    steps:
+      - name: Checkout exports (latest main, only what the build needs)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: cache
+          sparse-checkout: |
+            data/tmdb-movies-enriched.ndjson.gz
+            data/tmdb-tvs-enriched.ndjson.gz
+            scripts/check-titles-floor.js
+          sparse-checkout-cone-mode: false
+
+      - name: Checkout sbtlTV
+        uses: actions/checkout@v4
+        with:
+          repository: thesubtleties/sbtlTV
+          ref: ${{ env.APP_REF }}
+          path: app
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: app/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install the data package only
+        working-directory: app
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @sbtltv/data...
+
+      - name: Bundle build-titles
+        working-directory: app
+        run: pnpm --filter @sbtltv/data build:titles
+
+      - name: Build
+        run: |
+          TAG="titles-$(date -u +%Y-%m-%d-%H%M)"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          node app/packages/data/dist/build-titles.mjs \
+            --movies cache/data/tmdb-movies-enriched.ndjson.gz \
+            --series cache/data/tmdb-tvs-enriched.ndjson.gz \
+            --out out --tag "$TAG"
+          ls -l out
+
+      - name: Row floor against the previous release
+        run: |
+          MANIFEST=$(ls out/*.json)
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern "$(basename "$MANIFEST")" --output prev.json 2>/dev/null || echo "No previous manifest"
+          node cache/scripts/check-titles-floor.js "$MANIFEST" prev.json
+
+      - name: Publish
+        run: |
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --latest \
+            --title "Titles $TAG" \
+            --notes "Prebuilt tmdb-titles.sqlite for sbtlTV. Built with sbtlTV $(git -C app rev-parse --short HEAD) ($APP_REF) from exports $(git -C cache rev-parse --short HEAD)."
+
+      - name: Keep the newest 7 title releases
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("titles-"))] | sort_by(.createdAt) | reverse | .[7:] | .[].tagName' |
+          while read -r old; do gh release delete "$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes; done

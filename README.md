@@ -33,6 +33,21 @@ The cache file is available at:
 https://raw.githubusercontent.com/thesubtleties/sbtlTV-tmdb-cache/main/data/tmdb-cache.json
 ```
 
+## Prebuilt titles file (sbtlTV on TV)
+
+After each successful enrich run, `publish-titles.yml` builds `tmdb-titles.sqlite` with sbtlTV's own loader
+(`packages/data/scripts/build-titles.ts`, checked out at the `APP_REF` repo variable, default `main`) and publishes it
+as a release `titles-YYYY-MM-DD-HHMM` (UTC) marked latest; the newest 7 are kept:
+
+- `tmdb-titles-v<N>.sqlite.gz`: `<N>` is sbtlTV's `TITLE_NORM_VERSION`
+- `tmdb-titles-v<N>.json`: manifest with build time, sha256 of the unpacked file, sizes and row counts
+
+```
+https://github.com/thesubtleties/sbtlTV-tmdb-cache/releases/latest/download/tmdb-titles-v<N>.json
+```
+
+A build with fewer than 95% of the previous release's rows is not published (`scripts/check-titles-floor.js`).
+
 ## Setup (for maintainers)
 
 1. Add `TMDB_ACCESS_TOKEN` as a repository secret (this is the "API Read Access Token" from TMDB, not the API key)
