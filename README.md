@@ -46,7 +46,8 @@ as a release `titles-YYYY-MM-DD-HHMM` (UTC) marked latest; the newest 7 are kept
 https://github.com/thesubtleties/sbtlTV-tmdb-cache/releases/latest/download/tmdb-titles-v<N>.json
 ```
 
-A build with fewer than 95% of the previous release's rows is not published (`scripts/check-titles-floor.js`).
+A build with fewer than 95% of the previous release's rows is not published (`scripts/check-titles-floor.js`); a
+build from the same sbtlTV commit and the same export files as the latest release is not republished.
 
 ## Setup (for maintainers)
 

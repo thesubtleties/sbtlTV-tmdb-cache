@@ -20,7 +20,8 @@ concurrency:
 
 jobs:
   publish:
-    # A failed or timed-out enrich still commits checkpoints; only a successful one publishes.
+    # Enrich reports success even after a timeout (continue-on-error, clean exit), so this gate only skips cancelled or
+    # broken runs. What protects the TVs is below: an unchanged build is not republished, and the row floor.
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -37,6 +38,7 @@ jobs:
             data/tmdb-movies-enriched.ndjson.gz
             data/tmdb-tvs-enriched.ndjson.gz
             scripts/check-titles-floor.js
+            scripts/titles-gate.sh
           sparse-checkout-cone-mode: false
 
       - name: Checkout sbtlTV
@@ -46,23 +48,40 @@ jobs:
           ref: ${{ env.APP_REF }}
           path: app
 
+      # Same app commit and same export files as the latest release: nothing to publish (a failed or partial enrich
+      # leaves the .gz exports as they were). A manual run always publishes.
+      - name: Skip an unchanged build
+        run: |
+          KEY="build-key: $(git -C app rev-parse HEAD) $(git -C cache rev-parse HEAD:data/tmdb-movies-enriched.ndjson.gz) $(git -C cache rev-parse HEAD:data/tmdb-tvs-enriched.ndjson.gz)"
+          echo "KEY=$KEY" >> "$GITHUB_ENV"
+          SAME=$(bash cache/scripts/titles-gate.sh same-build "$KEY")
+          if [ "$SAME" = same ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            echo "Latest release was built from the same app and exports; not republishing."
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+
       - uses: pnpm/action-setup@v4
+        if: env.SKIP != '1'
         with:
           package_json_file: app/package.json
 
       - uses: actions/setup-node@v4
+        if: env.SKIP != '1'
         with:
           node-version: 24
 
       - name: Install the data package only
+        if: env.SKIP != '1'
         working-directory: app
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @sbtltv/data...
 
       - name: Bundle build-titles
+        if: env.SKIP != '1'
         working-directory: app
         run: pnpm --filter @sbtltv/data build:titles
 
       - name: Build
+        if: env.SKIP != '1'
         run: |
           TAG="titles-$(date -u +%Y-%m-%d-%H%M)"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
@@ -73,18 +92,21 @@ jobs:
           ls -l out
 
       - name: Row floor against the previous release
+        if: env.SKIP != '1'
         run: |
           MANIFEST=$(ls out/*.json)
-          gh release download --repo "$GITHUB_REPOSITORY" --pattern "$(basename "$MANIFEST")" --output prev.json 2>/dev/null || echo "No previous manifest"
+          bash cache/scripts/titles-gate.sh prev-manifest "$(basename "$MANIFEST")" prev.json
           node cache/scripts/check-titles-floor.js "$MANIFEST" prev.json
 
       - name: Publish
+        if: env.SKIP != '1'
         run: |
           gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --latest \
             --title "Titles $TAG" \
-            --notes "Prebuilt tmdb-titles.sqlite for sbtlTV. Built with sbtlTV $(git -C app rev-parse --short HEAD) ($APP_REF) from exports $(git -C cache rev-parse --short HEAD)."
+            --notes "$(printf 'Prebuilt tmdb-titles.sqlite for sbtlTV. Built with sbtlTV %s (%s) from exports %s.\n\n%s' "$(git -C app rev-parse --short HEAD)" "$APP_REF" "$(git -C cache rev-parse --short HEAD)" "$KEY")"
 
       - name: Keep the newest 7 title releases
+        if: env.SKIP != '1'
         run: |
           gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
             --jq '[.[] | select(.tagName | startswith("titles-"))] | sort_by(.createdAt) | reverse | .[7:] | .[].tagName' |
