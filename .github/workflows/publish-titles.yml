@@ -1,5 +1,7 @@
 name: Publish prebuilt titles
 
+# How this works and how to bump the normalisation version: docs/prebuilt-titles.md
+
 on:
   workflow_run:
     workflows: ['Enrich TMDB Exports']
@@ -8,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       app_ref:
-        description: 'Pinned sbtlTV commit to build with (40 hex characters; default: the APP_REF repo variable)'
+        description: 'Pinned sbtlTV commits to build with, 1-3 full ids, space separated (default: the APP_REF repo variable)'
         required: false
         default: ''
 
@@ -23,25 +25,26 @@ defaults:
     shell: bash  # bash -eo pipefail: a failing command anywhere in a pipeline fails the step
 
 jobs:
-  # Builds with a read-only token: the app's install, tests and build never see a token that can write to this repo.
-  build:
+  # Decides what to build: the pinned commits, the release tag, and whether anything changed since the newest release.
+  plan:
     # Enrich reports success even after a timeout (continue-on-error, clean exit), so this gate only skips cancelled or
-    # broken runs. What protects the TVs: a pinned, tested app commit; an unchanged build is not republished; the
-    # row floor (publish job); and the app's own checks before it installs anything.
+    # broken runs. What protects the TVs: pinned, tested app commits; an unchanged build is not republished; the row
+    # floor (publish job); and the app's own checks before it installs anything.
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
-      skip: ${{ steps.key.outputs.skip }}
-      key: ${{ steps.key.outputs.key }}
-      tag: ${{ steps.build.outputs.tag }}
+      refs: ${{ steps.plan.outputs.refs }}
+      tag: ${{ steps.plan.outputs.tag }}
+      keys: ${{ steps.plan.outputs.keys }}
+      skip: ${{ steps.plan.outputs.skip }}
     env:
       GH_TOKEN: ${{ github.token }}
       APP_REF: ${{ inputs.app_ref || vars.APP_REF }}
     steps:
-      - name: Checkout exports (latest main, only what the build needs)
+      - name: Checkout exports (latest main, only what the plan needs)
         uses: actions/checkout@v4
         with:
           ref: main
@@ -54,65 +57,86 @@ jobs:
           sparse-checkout-cone-mode: false
 
       # Never a branch or tag: a revert or force-push there would change what gets published without anyone choosing it.
-      - name: Require a pinned sbtlTV commit
-        run: bash cache/scripts/titles-gate.sh app-ref "$APP_REF"
+      # Same app commits and same export files as the newest release: nothing to publish (a failed or partial enrich
+      # leaves the .gz exports as they were). A manual run always publishes.
+      - name: Pinned commits, tag, build keys
+        id: plan
+        run: |
+          REFS=$(bash cache/scripts/titles-gate.sh app-refs "$APP_REF")
+          echo "refs=$REFS" >> "$GITHUB_OUTPUT"
+          echo "tag=titles-$(date -u +%Y-%m-%d-%H%M)" >> "$GITHUB_OUTPUT"
+          MOVIES=$(git -C cache rev-parse HEAD:data/tmdb-movies-enriched.ndjson.gz)
+          SERIES=$(git -C cache rev-parse HEAD:data/tmdb-tvs-enriched.ndjson.gz)
+          KEYS=()
+          while read -r ref; do KEYS+=("build-key: $ref $MOVIES $SERIES"); done < <(jq -r '.[]' <<<"$REFS")
+          { echo "keys<<KEYS_END"; printf '%s\n' "${KEYS[@]}"; echo "KEYS_END"; } >> "$GITHUB_OUTPUT"
+          SAME=$(bash cache/scripts/titles-gate.sh same-build "${KEYS[@]}")
+          if [ "$SAME" = same ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            echo "Newest release was built from the same app commits and exports; not republishing."
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          fi
+
+  # One build per pinned commit, each with a read-only token: the app's install, tests and build never see a token
+  # that can write to this repo. If any commit fails, nothing is published (the newest release stays latest).
+  build:
+    needs: plan
+    if: needs.plan.outputs.skip != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        ref: ${{ fromJSON(needs.plan.outputs.refs) }}
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: Checkout exports
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: cache
+          persist-credentials: false
+          sparse-checkout: |
+            data/tmdb-movies-enriched.ndjson.gz
+            data/tmdb-tvs-enriched.ndjson.gz
+          sparse-checkout-cone-mode: false
 
       - name: Checkout sbtlTV at the pinned commit
         uses: actions/checkout@v4
         with:
           repository: thesubtleties/sbtlTV
-          ref: ${{ env.APP_REF }}
+          ref: ${{ matrix.ref }}
           path: app
           persist-credentials: false
 
-      # Same app commit and same export files as the newest release: nothing to publish (a failed or partial enrich
-      # leaves the .gz exports as they were). A manual run always publishes.
-      - name: Skip an unchanged build
-        id: key
-        run: |
-          KEY="build-key: $(git -C app rev-parse HEAD) $(git -C cache rev-parse HEAD:data/tmdb-movies-enriched.ndjson.gz) $(git -C cache rev-parse HEAD:data/tmdb-tvs-enriched.ndjson.gz)"
-          echo "key=$KEY" >> "$GITHUB_OUTPUT"
-          SAME=$(bash cache/scripts/titles-gate.sh same-build "$KEY")
-          if [ "$SAME" = same ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
-            echo "Newest release was built from the same app commit and exports; not republishing."
-            echo "skip=1" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: pnpm/action-setup@v4
-        if: steps.key.outputs.skip != '1'
         with:
           package_json_file: app/package.json
 
       - uses: actions/setup-node@v4
-        if: steps.key.outputs.skip != '1'
         with:
           node-version: 24
 
       - name: Install the data package only
-        if: steps.key.outputs.skip != '1'
         working-directory: app
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @sbtltv/data...
 
       # The pinned commit must pass its own tests (core holds the normalisation-version pin) before anything it builds
       # is published.
       - name: Core and data tests
-        if: steps.key.outputs.skip != '1'
         working-directory: app
         run: |
           pnpm --filter @sbtltv/core test
           pnpm --filter @sbtltv/data test
 
       - name: Bundle build-titles
-        if: steps.key.outputs.skip != '1'
         working-directory: app
         run: pnpm --filter @sbtltv/data build:titles
 
       - name: Build
-        id: build
-        if: steps.key.outputs.skip != '1'
         run: |
-          TAG="titles-$(date -u +%Y-%m-%d-%H%M)"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           node app/packages/data/dist/build-titles.mjs \
             --movies cache/data/tmdb-movies-enriched.ndjson.gz \
             --series cache/data/tmdb-tvs-enriched.ndjson.gz \
@@ -120,26 +144,24 @@ jobs:
           ls -l out
 
       - uses: actions/upload-artifact@v4
-        if: steps.key.outputs.skip != '1'
         with:
-          name: titles
+          name: titles-${{ matrix.ref }}
           path: out/
           if-no-files-found: error
           retention-days: 3
 
-  # The only job that can write: checks the built files against the newest release, publishes, prunes.
+  # The only job that can write: checks every built version against the newest release, publishes them together, prunes.
   publish:
-    needs: build
-    if: needs.build.outputs.skip != '1'
+    needs: [plan, build]
+    if: needs.plan.outputs.skip != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ needs.build.outputs.tag }}
-      KEY: ${{ needs.build.outputs.key }}
-      APP_REF: ${{ inputs.app_ref || vars.APP_REF }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      KEYS: ${{ needs.plan.outputs.keys }}
     steps:
       - name: Checkout the gate scripts
         uses: actions/checkout@v4
@@ -152,20 +174,31 @@ jobs:
             scripts/titles-gate.sh
           sparse-checkout-cone-mode: false
 
+      # One folder per pinned commit (titles-<commit>/): builds of the same version must not overwrite each other
+      # before the check below sees them.
       - uses: actions/download-artifact@v4
         with:
-          name: titles
-          path: out
+          pattern: titles-*
+          path: built
 
-      - name: Row floor against the newest release
+      - name: One build per version, row floor per version
         run: |
-          MANIFEST=$(ls out/*.json)
-          bash cache/scripts/titles-gate.sh prev-manifest "$(basename "$MANIFEST")" prev.json
-          node cache/scripts/check-titles-floor.js "$MANIFEST" prev.json
+          shopt -s nullglob
+          MANIFESTS=(built/*/*.json)
+          bash cache/scripts/titles-gate.sh distinct-versions "${MANIFESTS[@]}"
+          mkdir out
+          cp built/*/* out/
+          for MANIFEST in out/*.json; do
+            NAME=$(basename "$MANIFEST")
+            rm -f prev.json
+            bash cache/scripts/titles-gate.sh prev-manifest "$NAME" prev.json
+            node cache/scripts/check-titles-floor.js "$MANIFEST" prev.json
+          done
 
       - name: Publish
         run: |
-          NOTES=$(printf 'Prebuilt tmdb-titles.sqlite for sbtlTV. Built with sbtlTV %s from exports %s.\n\n%s' "${APP_REF:0:12}" "$(git -C cache rev-parse --short HEAD)" "$KEY")
+          VERSIONS=$(jq -r .normVersion out/*.json | sort -n | paste -sd, -)
+          NOTES=$(printf 'Prebuilt tmdb-titles.sqlite for sbtlTV (normalisation versions %s). Exports %s.\n\n%s' "$VERSIONS" "$(git -C cache rev-parse --short HEAD)" "$KEYS")
           gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --latest --title "Titles $TAG" --notes "$NOTES"
 
       - name: Keep the newest 7 title releases

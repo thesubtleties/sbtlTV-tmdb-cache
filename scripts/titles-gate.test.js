@@ -100,18 +100,64 @@ test('same-build: a gh failure fails the gate', () => {
   assert.strictEqual(run(['same-build', KEY], { FAKE_NEWEST: NEWEST, FAIL_VIEW: '1' }).status, 1);
 });
 
-test('app-ref: a full commit id passes', () => {
-  const r = run(['app-ref', 'a'.repeat(40)]);
+const C1 = 'a'.repeat(40); const C2 = 'b'.repeat(40); const C3 = 'c'.repeat(40);
+test('app-refs: one pinned commit gives a one-item list', () => {
+  const r = run(['app-refs', C1]);
   assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(JSON.parse(r.stdout), [C1]);
   assert.deepStrictEqual(r.calls, []);
 });
-for (const [why, ref] of [['empty', ''], ['a branch', 'main'], ['dev', 'dev'], ['a short id', 'abc1234'], ['uppercase hex', 'A'.repeat(40)], ['41 characters', 'a'.repeat(41)], ['a tag', 'v0.18.0'], ['an id with a newline', `${'a'.repeat(40)}\nbuild-key: x`]]) {
-  test(`app-ref: ${why} is refused`, () => {
-    const r = run(['app-ref', ref]);
+test('app-refs: stable and dev commits, space or comma separated, keep their order', () => {
+  assert.deepStrictEqual(JSON.parse(run(['app-refs', `${C1} ${C2}`]).stdout), [C1, C2]);
+  assert.deepStrictEqual(JSON.parse(run(['app-refs', ` ${C1},${C2} , ${C3} `]).stdout), [C1, C2, C3]);
+});
+for (const [why, refs] of [['empty', ''], ['only separators', ' , '], ['a branch', 'main'], ['dev beside a commit', `${C1} dev`], ['a short id', 'abc1234'],
+  ['uppercase hex', 'A'.repeat(40)], ['41 characters', 'a'.repeat(41)], ['a tag', 'v0.18.0'], ['an id with a newline', `${C1}\nbuild-key: x`],
+  ['the same commit twice', `${C1} ${C1}`], ['four commits', `${C1} ${C2} ${C3} ${'d'.repeat(40)}`]]) {
+  test(`app-refs: ${why} is refused`, () => {
+    const r = run(['app-refs', refs]);
     assert.strictEqual(r.status, 1);
-    assert.match(r.stderr, /pinned sbtlTV commit/);
+    assert.match(r.stderr, /APP_REF/);
+    assert.strictEqual(r.stdout, '');
   });
 }
+
+test('same-build: every key present in the newest release says same', () => {
+  const r = run(['same-build', 'build-key: a m s', 'build-key: b m s'], { FAKE_NEWEST: NEWEST, FAKE_BODY: 'notes\nbuild-key: b m s\nbuild-key: a m s' });
+  assert.strictEqual(r.stdout.trim(), 'same');
+});
+test('same-build: one key missing (a pin moved or was added) says new', () => {
+  const r = run(['same-build', 'build-key: a m s', 'build-key: c m s'], { FAKE_NEWEST: NEWEST, FAKE_BODY: 'build-key: a m s\nbuild-key: b m s' });
+  assert.strictEqual(r.stdout.trim(), 'new');
+});
+test('same-build: fewer pins than the newest release (one dropped) says new', () => {
+  const r = run(['same-build', 'build-key: a m s'], { FAKE_NEWEST: NEWEST, FAKE_BODY: 'build-key: a m s\nbuild-key: b m s' });
+  assert.strictEqual(r.stdout.trim(), 'new');
+});
+
+function manifests(list) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mf-'));
+  return { dir, files: list.map((v, i) => { const f = path.join(dir, `m${i}.json`); fs.writeFileSync(f, JSON.stringify({ normVersion: v })); return f; }) };
+}
+test('distinct-versions: one manifest per normalisation version passes', () => {
+  const { dir, files } = manifests([1, 2]);
+  try { assert.strictEqual(run(['distinct-versions', ...files]).status, 0); } finally { fs.rmSync(dir, { recursive: true }); }
+});
+test('distinct-versions: two builds of the same version are refused', () => {
+  const { dir, files } = manifests([1, 1]);
+  try {
+    const r = run(['distinct-versions', ...files]);
+    assert.strictEqual(r.status, 1);
+    assert.match(r.stderr, /more than one build of normalisation version 1/);
+  } finally { fs.rmSync(dir, { recursive: true }); }
+});
+test('distinct-versions: no manifests is refused', () => {
+  assert.strictEqual(run(['distinct-versions']).status, 1);
+});
 test('an unknown command fails', () => {
   assert.strictEqual(run(['nope']).status, 2);
+});
+test('same-build: release notes with CRLF line endings still match', () => {
+  const r = run(['same-build', 'build-key: a m s'], { FAKE_NEWEST: NEWEST, FAKE_BODY: 'notes\r\n\r\nbuild-key: a m s\r' });
+  assert.strictEqual(r.stdout.trim(), 'same');
 });
