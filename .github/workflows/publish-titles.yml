@@ -36,9 +36,10 @@ defaults:
 jobs:
   # Decides what to build: the pinned commits, the release tag, and whether anything changed since the newest release.
   plan:
-    # Enrich reports success even after a timeout (continue-on-error, clean exit), so this gate only skips cancelled or
-    # broken runs. What protects the TVs: pinned, tested app commits; an unchanged build is not republished; the row
-    # floor (publish job); and the app's own checks before it installs anything.
+    # Only an Enrich run that did not succeed is skipped here; scheduled and manual runs always plan, and build whatever
+    # exports main holds (a timed-out Enrich's partial push included: Enrich reports success even after a timeout).
+    # What protects the TVs: pinned, tested app commits; an unchanged build is not republished; the row floor (publish
+    # job); and the app's own checks before it installs anything.
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
