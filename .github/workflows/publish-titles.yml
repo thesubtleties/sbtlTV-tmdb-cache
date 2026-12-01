@@ -56,7 +56,7 @@ jobs:
       APP_REF: ${{ inputs.app_ref || vars.APP_REF }}
     steps:
       - name: Checkout exports (latest main, only what the plan needs)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           path: cache
@@ -106,7 +106,7 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - name: Checkout exports (the commit plan saw)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.exports }}
           path: cache
@@ -117,18 +117,18 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Checkout sbtlTV at the pinned commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: thesubtleties/sbtlTV
           ref: ${{ matrix.ref }}
           path: app
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           package_json_file: app/package.json
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
 
@@ -156,7 +156,7 @@ jobs:
             --out out --tag "$TAG"
           ls -l out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: titles-${{ matrix.ref }}
           path: out/
@@ -179,7 +179,7 @@ jobs:
       DROP: ${{ inputs.drop_versions }}
     steps:
       - name: Checkout the gate scripts (the commit plan saw)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.exports }}
           path: cache
@@ -191,7 +191,7 @@ jobs:
 
       # One folder per pinned commit (titles-<commit>/): builds of the same version must not overwrite each other
       # before the check below sees them.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: titles-*
           path: built
