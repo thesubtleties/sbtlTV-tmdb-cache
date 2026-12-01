@@ -6,8 +6,12 @@ normalisation version must be bumped: sbtlTV `packages/data/PREBUILT-TITLES.md`.
 
 ## When it runs
 
-After every Enrich run that finishes with success (`workflow_run`, main only), or by hand (`gh workflow run
-publish-titles.yml --repo thesubtleties/sbtlTV-tmdb-cache`, optional `-f app_ref=...`, `-f drop_versions=...`).
+Every 6 hours (`schedule`, 15 past), after an Enrich run that finishes with success (`workflow_run`, main only), or by
+hand (`gh workflow run publish-titles.yml --repo thesubtleties/sbtlTV-tmdb-cache`, optional `-f app_ref=...`,
+`-f drop_versions=...`). The schedule is what keeps `latest` fresh: GitHub does not start `workflow_run` for an Enrich
+run its own token triggered (seen 2026-11-30: actor github-actions[bot], no publish run). A run with nothing new is
+skipped by the build keys. TVs refuse a release 7 days old or more, so a week without a publish moves them to the local
+build.
 Enrich reports success even after a timeout; whatever exports it left, the build key and the row floor decide.
 
 ## Jobs
