@@ -3,6 +3,11 @@ name: Publish prebuilt titles
 # How this works and how to bump the normalisation version: docs/prebuilt-titles.md
 
 on:
+  # Every 6 hours: GitHub does not start workflow_run for an Enrich run that its own token triggered (its scheduled
+  # runs show github-actions[bot] as the actor), so the schedule is what keeps `latest` fresh. A run with nothing new
+  # is skipped by the plan job's build keys; the concurrency group below keeps runs from overlapping.
+  schedule:
+    - cron: '15 */6 * * *'
   workflow_run:
     workflows: ['Enrich TMDB Exports']
     types: [completed]
@@ -34,7 +39,7 @@ jobs:
     # Enrich reports success even after a timeout (continue-on-error, clean exit), so this gate only skips cancelled or
     # broken runs. What protects the TVs: pinned, tested app commits; an unchanged build is not republished; the row
     # floor (publish job); and the app's own checks before it installs anything.
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
